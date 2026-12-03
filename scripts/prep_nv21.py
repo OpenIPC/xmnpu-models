@@ -2,8 +2,9 @@
 #
 # Every COCO image as the camera hands a frame to the network: the whole
 # picture stretched to the input (640x384 by default), as the VPSS scales it,
-# and converted to NV21, BT.709 limited range -- the input_format the models
-# are compiled for.
+# and converted to NV21, BT.709 full range -- the input_format the models are
+# compiled for, and what the GK7205V510's VPSS writes (0 to 255 luma, measured
+# on the lab camera's frames).
 import glob
 import os
 import sys
@@ -14,9 +15,9 @@ import numpy as np
 
 def nv21(rgb, w, h):
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    y = 16 + (0.2126 * r + 0.7152 * g + 0.0722 * b) * 219 / 255
-    cb = 128 + (-0.1146 * r - 0.3854 * g + 0.5 * b) * 224 / 255
-    cr = 128 + (0.5 * r - 0.4542 * g - 0.0458 * b) * 224 / 255
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    cb = 128 + (-0.1146 * r - 0.3854 * g + 0.5 * b)
+    cr = 128 + (0.5 * r - 0.4542 * g - 0.0458 * b)
     sub = lambda c: c.reshape(h // 2, 2, w // 2, 2).mean((1, 3))
     vu = np.stack([sub(cr), sub(cb)], -1).reshape(h // 2, w)
     return (np.clip(y, 0, 255).round().astype(np.uint8),

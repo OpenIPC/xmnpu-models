@@ -21,6 +21,10 @@
 # not it differs (whatever <b> holds there), and the output is the same every
 # time. A word that is equal in the two builds is never changed.
 #
+# A pointer need not sit on a 4-byte boundary (pointer_at() below): where a
+# run of differences is the middle of one, its low five bytes are zeroed and
+# the rest of it kept, so a field packed against it stays as it is.
+#
 # Refuses, rather than zeroing anything else, when the builds differ in a way
 # host memory cannot explain: different sizes, a run of differing bytes longer
 # than a pointer, or more than MAX_WORDS words.
@@ -49,19 +53,57 @@ for i in diff[1:] + [None]:
         run_lo = run_hi = i
 
 UPPER_A = (0x7FFF, 0x5555)          # the halves without randomisation
+UPPER_BYTE = (0x7F, 0x55, 0x56)     # a user address's top byte, unrandomised
 
 
 def word(buf, w):
     return struct.unpack_from("<I", buf, w)[0]
 
 
-differing = sorted({i - i % 4 for i in diff})
+def pointer_at(lo, hi):
+    """The start of the host pointer a run of differing bytes [lo, hi] is
+    the randomised middle of, or None. XMTVMC packs some of its structs, so
+    a pointer need not be aligned: the plate STN has one at an odd offset
+    with a real field right after it, which an aligned word would take with
+    it. A pointer is 8 bytes whose top two are zero and whose sixth is a
+    user address's top byte in the unrandomised build, and randomisation
+    moves its second to fourth bytes."""
+    found = None
+    for st in range(max(0, hi - 5), lo + 1):
+        if st + 8 > len(a) or not (st <= lo and hi <= st + 5):
+            continue
+        if not any(st + k in range(lo, hi + 1) for k in (1, 2, 3)):
+            continue
+        if a[st + 5] in UPPER_BYTE and a[st + 6] == a[st + 7] == 0 and b[st + 6] == b[st + 7] == 0:
+            if found is not None:
+                return None
+            found = st
+    return found
+
+
+runs, lo = [], diff[0]
+for i, j in zip(diff, diff[1:] + [None]):
+    if j != i + 1:
+        runs.append((lo, i))
+        lo = j
+pointers, rest = set(), []
+for lo, hi in runs:
+    st = pointer_at(lo, hi)
+    if st is None:
+        rest.extend(range(lo, hi + 1))
+    else:
+        pointers.add(st)
+
+differing = sorted({i - i % 4 for i in rest})
 kept = [w for w in differing if word(a, w) in UPPER_A]
 zeroed = [w for w in differing if w not in set(kept)]
-if len(zeroed) > MAX_WORDS:
-    sys.exit(f"sanitize: {len(zeroed)} words to zero, more than host memory explains")
+if len(zeroed) + len(pointers) > MAX_WORDS:
+    sys.exit(f"sanitize: {len(zeroed)} words and {len(pointers)} pointers to zero, "
+             "more than host memory explains")
+for st in pointers:
+    a[st:st + 5] = bytes(5)  # the top three keep their unrandomised value
 for w in zeroed:
     a[w:w + 4] = bytes(4)
 open(sys.argv[3], "wb").write(a)
-print(f"sanitize: zeroed {len(zeroed)} differing words; kept {len(kept)} "
-      "address upper halves at their unrandomised value")
+print(f"sanitize: zeroed {len(pointers)} host pointers and {len(zeroed)} differing words; "
+      f"kept {len(kept)} address upper halves at their unrandomised value")

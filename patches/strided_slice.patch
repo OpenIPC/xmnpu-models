@@ -1,0 +1,25 @@
+--- a/tvm/relay/quantize/relay2qnn.py
++++ b/tvm/relay/quantize/relay2qnn.py
+@@ -171,6 +171,7 @@
+             "nn.relu": self.convert_relu,
+             "nn.softmax": self.convert_softmax,
+             "reshape": self.convert_reshape,
++            "strided_slice": self.convert_strided_slice,
+             "nn.batch_flatten": self.convert_batch_flatten,
+             "mean": self.convert_mean,
+             "transpose": self.convert_transpose,
+@@ -490,6 +491,14 @@
+         in_expr = self.get_in_exp_by_in_node(self.graph_nodes[node.pre[0]])
+         return _op.reshape(in_expr, newshape = node.expr.attrs.newshape)
+ 
++    def convert_strided_slice(self, node):
++        # xmnpu-models patch: a slice moves values without changing them, so
++        # it keeps its input quantization, as reshape does; the NPU has the op
++        in_expr = self.get_in_exp_by_in_node(self.graph_nodes[node.pre[0]])
++        a = node.expr.attrs
++        return _op.strided_slice(in_expr, begin=a.begin, end=a.end, strides=a.strides,
++                                 axes=a.axes, slice_mode=a.slice_mode)
++
+     def convert_batch_flatten(self, node):
+         """convert batch_flatten op,in resnet50 onnx"""
+         in_expr = self.get_in_exp_by_in_node(self.graph_nodes[node.pre[0]])
