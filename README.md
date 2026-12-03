@@ -11,18 +11,85 @@ Object detectors compiled for the NPU of the GK7205V500/V510/V530 (the XMedia
 
 The YOLOv8 models are Ultralytics' COCO ones; pvdn is trained here (see
 Training). Each is exported without its decode/NMS head: two uint8
-inputs, the Y and VU planes of an NV21 frame (BT.709 limited range, converted
-to RGB inside the model), and six uint8 outputs, a 64-channel DFL box map and a
+inputs, the Y and VU planes of an NV21 frame (BT.709 full range, as the
+GK7205V510's VPSS writes it -- luma 0 to 255, measured on the lab camera --
+converted to RGB inside the model), and six uint8 outputs, a 64-channel DFL box map and a
 class map per stride (8, 16, 32). The class channels are the COCO classes in
-`models.txt`, in that order. Decoding is the consumer's job; see majestic's
-`src/hisi/npudetect.c` and `docs/npu-detection.md`.
+`models.txt`, in that order. Decoding is the consumer's job, majestic's
+object detection on OpenIPC firmware here.
+
+## Licence plates
+
+| file | input | what |
+|---|---|---|
+| `lpr_spotter.xmm` | 416x256 NV21 | finds plates as oriented boxes (stride 8 and 16) |
+| `lpr_stn.xmm`, `lpr_stn_head.bin` | 130x70, three planes | the 20 control points that straighten a plate |
+| `lpr_rec.xmm` | 128x32, three planes | half of the recognizer: features and their attention projection |
+| `lpr_dec.bin` | | the attention decoder, float32, run on the CPU |
+
+For majestic's licence-plate reading (its `lpr` settings), the same networks
+OpenIPC/sgsnpu-models and OpenIPC/svpnpu-models compile for their NPUs
+(`lpr-onnx-v1.tar.gz` in `sources.txt`), calibrated and checked the same way
+on synthetic plates (`scripts/lpr_cal.py`, `scripts/lpr.py`, svpnpu-models').
+This NPU and XMTVMC need some of them rewritten; each rewrite computes what
+the original does, checked in FP32 by the script that makes it:
+
+- **The STN is split** (`scripts/stn_xm.py`). Its convolutions are
+  `lpr_stn.xmm`; the average over their maps and the two fully connected
+  layers after it are `lpr_stn_head.bin`, which majestic runs in float.
+  Quantized, those two layers put the plate's grid 0.55 px off at the median
+  and 1.6 px at the 90th percentile, and the recognizer read the same text as
+  FP32 on 89 of the 103 synthetic plates FP32 reads right; in float, 0.09 and
+  0.17 px, and 98 of 103 (95 in a release, whose calibration takes fewer
+  plates to fit a GitHub runner's memory; `scripts/compile_lpr.sh`).
+- **The recognizer is half of itself** (`scripts/rec_xm.py`). The original
+  cuts its 64 rows into a top and a bottom half, runs the same weights over
+  each and joins the two side by side. The NPU's code generator lowers a join
+  along the width as one along the channels, so `lpr_rec.xmm` is one half:
+  majestic runs it on each and joins the outputs.
+- **No uneven strides.** The chip computes a convolution at stride (2, 1) as
+  stride 1 -- its row 2k is the right row k -- although XMTVMC's C-model and
+  x86 build compute it right, so the two agree with each other and not with
+  the chip (measured on a GK7205V510, a model run on fixed inputs). Each
+  runs at stride 1 and a strided slice keeps its even rows, which the chip
+  computes exactly; `patches/strided_slice.patch` lets the quantizer take the
+  slice.
+- **Kernels are square and at most 7 wide**, and a 1xN kernel is widened to
+  NxN: each 1x13 convolution is 1x1 convolutions over thirteen copies of its
+  input moved -6..6 columns. The 4x1 average over the last rows is two
+  depthwise convolutions and a slice: the NPU pools 2x2 and 3x3 only.
+
+With these, every plate network gives the same bytes on a GK7205V510 as on
+the C-model. The NPU time there is 24 ms a plate: the spotter 5.8 ms, the
+STN 0.13 ms and the recognizer 8.4 ms a half.
+
+`lpr_eval.md` in a release is int8 against FP32 on synthetic plates, as in
+the other two repositories, with one difference in the gate: the spotter has
+to find 92% of FP32's plates, not 95%, and 85% of those FP32 finds at the
+0.40 majestic reads plates from. Over different calibration sets it
+keeps 182 to 184 of the 194 FP32 finds; the plates it loses are ones FP32
+itself scores between 0.11 and 0.37, under the 0.40 majestic reads from, and
+the report gives both at 0.40 too.
+
+## What each model is: the `"model"` block
+
+Every model's `.json` (`lpr_spotter.json` and `lpr_recognizer.json` for the
+plate models) has a `"model"` block, as in OpenIPC/sgsnpu-models and
+svpnpu-models, so a program can handle the model's results knowing only that
+block: its name and revision, what its output is (`boxes`, `quads`, `text`),
+its labels or charset, its input, the score range a result is doubtful in
+(for a detector, from the `catchEverything` threshold to the
+`fewerFalseAlarms` one, per label) and its files with their sha256.
+`manifests.json` holds what is written by hand; `scripts/manifest.py` adds the
+hashes at release time.
 
 ## Releases
 
 Models are published only by the `release` workflow (Actions -> release -> Run
 workflow, with a new tag), never uploaded by hand, so every asset traces to the
-commit and run that built it. A release carries the `.xmm` files, `SHA256SUMS`,
-and `eval.md`: every model's int8 output on held-out images -- from the NPU's
+commit and run that built it. A release carries the `.xmm` files, `lpr_stn_head.bin`
+and `lpr_dec.bin`, `SHA256SUMS`, `lpr_eval.md` (Licence plates, above) and
+`eval.md`: every model's int8 output on held-out images -- from the NPU's
 C-model, which is bit-exact with the hardware -- next to the FP32 model's on the
 same pixels. The workflow fails, and publishes nothing, if an int8 detection
 and an FP32 one at 0.5 or more do not match each other (same class, IoU 0.6).
@@ -118,7 +185,7 @@ can be rebuilt. Everything else is pinned:
 - `images.txt`: which coco128 images calibrate the quantizer and which,
   disjoint from them, evaluate the result.
 - `requirements-*.txt`: the export and compiler Python environments.
-- `patches/`: three fixes to XMTVMC, applied to the installed compiler.
+- `patches/`: four fixes to XMTVMC, applied to the installed compiler.
 
 The steps (`scripts/`): `export.py` writes head-less ONNX, rewriting C2f's
 split as two 1x1 convolutions (TVM 0.7's frontend mis-sizes the ONNX Slice, and
@@ -146,6 +213,10 @@ camera's frames, `simulate.sh` runs `sim_dets.py` over them and
   maps are almost all negative over any calibration set, so the stock range
   tops out near a logit of 0 and no detection can score above about 0.5; the
   build floors it at 8 (0.9997).
+- `strided_slice.patch`: the quantizer has no rule for a strided slice, which
+  moves values without changing them; it keeps its input's quantization, as
+  a reshape does. The NPU has the operation, and the plate recognizer needs
+  it (Licence plates, above).
 
 ## License
 

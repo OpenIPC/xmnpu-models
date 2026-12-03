@@ -21,10 +21,10 @@ PASS_SCORE, PASS_IOU, REPORT_SCORE = 0.5, 0.6, 0.3
 
 
 def yuv2rgb(y, vu):
-    """NV21, BT.709 limited range, to RGB 0..255 -- NV21_BT709_TV's inverse."""
-    y = (y.astype(np.float32) - 16) * 255 / 219
+    """NV21, BT.709 full range, to RGB 0..255 -- NV21_BT709_FULL's inverse."""
+    y = y.astype(np.float32)
     up = lambda p: np.repeat(np.repeat(p, 2, 0), 2, 1).astype(np.float32) - 128
-    v, u = up(vu[:, 0::2]) * 255 / 224, up(vu[:, 1::2]) * 255 / 224
+    v, u = up(vu[:, 0::2]), up(vu[:, 1::2])
     rgb = np.stack([y + 1.5748 * v, y - 0.1873 * u - 0.4681 * v, y + 1.8556 * u], -1)
     return np.clip(rgb, 0, 255)
 

@@ -9,7 +9,7 @@
 # outputs are bit-identical to the NPU C-model's (and so the hardware's) and
 # which costs a fraction of a second a frame where the C-model costs a
 # minute. The frames are the picture stretched to the input, NV21 BT.709
-# limited range, the way the camera's VPSS hands them over. Runs in the
+# full range, the way the camera's VPSS hands them over. Runs in the
 # XMTVMC environment (compile.sh). <shard> of <shards> takes every
 # <shards>-th frame, for running several at once.
 import glob

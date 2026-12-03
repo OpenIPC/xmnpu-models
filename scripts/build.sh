@@ -6,7 +6,9 @@
 #   2. export each model in models.txt to head-less ONNX (export.py, this host's
 #      Python with requirements-export.txt installed)
 #   3. compile them with XMTVMC in an ubuntu:20.04 container (compile.sh)
-#   4. check the int8 models against FP32 (eval.py) and write SHA256SUMS
+#   4. check the int8 models against FP32 (eval.py)
+#   5. the licence-plate networks, built and checked the same way (lpr.sh),
+#      and SHA256SUMS
 #
 # <wheels> is a directory with XMTVMC's vendor wheels: caffe-1.0, tvm_base-1.0
 # and xmtvmc-1.0 (*-py3-none-any.whl), as wheels/ in this repository has them;
@@ -36,4 +38,6 @@ docker run --rm --security-opt seccomp=unconfined -v "$src:/src:ro" -v "$wheels:
 	rc=\$?; chown -R $(id -u):$(id -g) /out; exit \$rc"
 
 python3 "$src/scripts/eval.py" "$out"
-cd "$out" && sha256sum ./*.xmm | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS
+# The licence-plate networks, on the same NPU (scripts/lpr.sh).
+bash "$src/scripts/lpr.sh" "$wheels" "$out" "$cache"
+cd "$out" && sha256sum ./*.xmm lpr_stn_head.bin lpr_dec.bin | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS

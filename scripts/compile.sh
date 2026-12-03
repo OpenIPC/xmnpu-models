@@ -37,7 +37,7 @@ grep -v '^#' "$src/models.txt" | while read -r name weights h w keep groups; do
 	    - [0, 0, 0]
 	    - [255, 255, 255]
 	input_layout: NCHW
-	input_format: NV21_BT709_TV
+	input_format: NV21_BT709_FULL
 	input_dtype: uint8
 	quantize:
 	  calibrate_mode: xm_kl_divergence_input
