@@ -14,11 +14,15 @@
 # FP32 is unsure, and an unsure read flipping is not quantization error); and
 # the recognizer's features keep a mean cosine similarity of at least COS.
 #
-# PASS is 0.93 here, where svpnpu-models and sgsnpu-models hold 0.95: this
+# PASS is 0.92 here, where svpnpu-models and sgsnpu-models hold 0.95: this
 # NPU's int8 spotter keeps 182 to 184 of the 194 FP32 finds over different
 # calibration sets (measured before the first release with plates), and the
 # plates it loses are ones FP32 itself scores 0.11 to 0.37, under the 0.40 the
-# camera reads from. The report says what both find at 0.40 as well.
+# camera reads from. 0.92 is 179: three plates of room for the calibration
+# drifting, which the release cannot pin. At the camera's 0.40 it keeps
+# 121 to 123 of 135; CAMERA_PASS there is a floor for gross breakage. And
+# FP32 has to read READ_FP of the plates right, or the recognizer's
+# agreement is measured on too few to mean anything (it reads 103 of 300).
 import glob
 import os
 import sys
@@ -29,7 +33,8 @@ import onnxruntime as ort
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lpr  # noqa: E402
 
-FIND, PASS, READ, COS = 0.60, 0.93, 0.90, 0.98
+FIND, PASS, READ, COS = 0.60, 0.92, 0.90, 0.98
+CAMERA_PASS, READ_FP = 0.85, 0.25
 CAMERA_SCORE = 0.40  # the score majestic reads a plate from
 # The camera takes plates from 0.40; synthetic ones score lower in FP32 too
 # (a font and finish the spotter was not trained on), so here any plate the
@@ -114,7 +119,8 @@ rows = ["| check | FP32 against int8 (NPU C-model) |", "|---|---|",
         f"| recognizer: features, mean cosine similarity | {np.mean(cos):.4f} |",
         f"| recognizer: the same text, all | {same_text}/{n} |",
         f"| synthetic plates read right, FP32 / int8 | {fp_ok}/{n} / {q_ok}/{n} |"]
-ok = (fp_found >= FIND * n and both_found >= PASS * fp_found and fp_ok
+ok = (fp_found >= FIND * n and both_found >= PASS * fp_found
+      and cam_both >= CAMERA_PASS * cam_fp and fp_ok >= READ_FP * n
       and kept >= READ * fp_ok and np.mean(cos) >= COS)
 open(f"{out}/lpr_eval.md", "w").write("\n".join(rows) + "\n")
 print("\n".join(rows))

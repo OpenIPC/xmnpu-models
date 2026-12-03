@@ -65,7 +65,8 @@ STN 0.13 ms and the recognizer 8.4 ms a half.
 
 `lpr_eval.md` in a release is int8 against FP32 on synthetic plates, as in
 the other two repositories, with one difference in the gate: the spotter has
-to find 93% of FP32's plates, not 95%. Over different calibration sets it
+to find 92% of FP32's plates, not 95%, and 85% of those FP32 finds at the
+0.40 majestic reads plates from. Over different calibration sets it
 keeps 182 to 184 of the 194 FP32 finds; the plates it loses are ones FP32
 itself scores between 0.11 and 0.37, under the 0.40 majestic reads from, and
 the report gives both at 0.40 too.

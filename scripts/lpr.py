@@ -2,8 +2,11 @@
 # majestic does on the camera, for calibrating the models
 # and checking them here. Python 3.11 (the export side), numpy, opencv, PIL.
 #
-# The pipeline: an NV12 picture (BT.709 full range, as the SSC37x scaler emits
-# it) -> lpr_spotter (plates as oriented boxes) -> the plate's bounding box
+# The same file as OpenIPC/svpnpu-models' and sgsnpu-models', whose cameras
+# give the spotter NV12; here it is NV21 (lpr_raw.py makes the windows from
+# the RGB ones lpr_cal.py writes), and half() and nv12_to_rgb() are theirs.
+#
+# The pipeline: a picture (BT.709 full range) -> lpr_spotter (plates as oriented boxes) -> the plate's bounding box
 # cut out at 130x70 and turned from BT.709 to BT.601 -> lpr_stn (20 thin-plate
 # spline control points) -> the crop resampled to 128x64 -> lpr_rec (features
 # and their attention projection) -> lpr_dec.bin's attention decoder -> text.
