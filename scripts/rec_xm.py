@@ -2,17 +2,24 @@
 # into what the XMedia NPU computes, with the same arithmetic, checked against
 # the original in FP32 at the end. Runs in the XMTVMC environment.
 #
-# 0. Half of it. lpr_rec cuts its 64-row input into a top and a bottom
-#    32-row half, runs the same weights over each and joins the two side by
-#    side; the NPU's code generator takes a join along the width for one
-#    along the channels. So the network is one half, run on each by the
-#    caller, which joins the outputs: the same arithmetic.
+# 0. Whole, each stream its own outputs. lpr_rec reads its 64-row input as
+#    streams of 128 columns -- the top and the bottom 32-row half through the
+#    same layers, and for a model that reads the whole plate too
+#    (lpr-world-v2), the input averaged two rows into one through layers of
+#    its own -- and joins them side by side (feat), then a 1x1 convolution
+#    (proj). The NPU's code generator takes a join along the width for one
+#    along the channels, so there is no join: stream k is two outputs, feat<k>
+#    and proj<k>, in the order the original joins them, and the caller joins
+#    them -- the same arithmetic, as a 1x1 convolution works column by
+#    column. One run a plate.
 # 1. Slices over all four axes: the NPU's strided slice wants every axis
 #    named (XMTVMC's quantizer takes the op with patches/strided_slice.patch).
 # 2. A convolution at stride (2, 1): the NPU computes an uneven stride as 1,
 #    unlike its own C-model. It runs at stride 1 and its even rows are kept
 #    by a strided slice, after the ReLU that follows it (ReLU works value by
-#    value).
+#    value). The input's two-row average (the whole plate's stream) is the
+#    same: a depthwise 3x3 convolution at stride 1 halving each row and the
+#    one below it, and its even rows.
 # 3. The 4x1 average over the last four rows: the NPU pools 2x2 or 3x3
 #    windows only, and its mean over rows breaks the addition before it. It
 #    is two depthwise convolutions at stride 1 -- each row with the next
@@ -26,37 +33,16 @@
 #    one; the NPU joins at most eleven tensors at once, so in two groups,
 #    added.
 # 5. XMTVMC reads an output's scale off the operation that makes it and has
-#    none for a join, so `feat` is made by an identity 1x1 convolution.
+#    none for a join, so each feat<k> is made by an identity 1x1 convolution;
+#    proj<k> is the original proj convolution on stream k.
 import sys
 
 import numpy as np
 import onnx
-import onnx.utils
 from onnx import helper, numpy_helper as nh, shape_inference
 
 src, dst = sys.argv[1], sys.argv[2]
-whole_model = onnx.load(src)
-wg = whole_model.graph
-cat = next(n for n in wg.node if n.output[0] == "feat")
-proj0 = next(n for n in wg.node if n.output[0] == "proj")
-sl = next(n for n in wg.node if n.op_type == "Slice")
-m = onnx.utils.Extractor(whole_model).extract_model([sl.output[0]], [cat.input[0]])
-h0 = m.graph
-old_in = h0.input[0].name
-for n in h0.node:
-    n.input[:] = ["image" if x == old_in else x for x in n.input]
-    n.output[:] = ["feat" if x == cat.input[0] else x for x in n.output]
-del h0.input[:]
-h0.input.append(helper.make_tensor_value_info("image", onnx.TensorProto.FLOAT, [1, 3, 32, 128]))
-del h0.output[:]
-winits = {i.name: i for i in wg.initializer}
-for x in proj0.input[1:]:
-    h0.initializer.append(winits[x])
-h0.node.append(helper.make_node("Conv", ["feat"] + list(proj0.input[1:]), ["proj"], name="proj",
-                                **{a.name: helper.get_attribute_value(a) for a in proj0.attribute}))
-h0.output.extend([helper.make_tensor_value_info("feat", onnx.TensorProto.FLOAT, [1, 256, 1, 128]),
-                  helper.make_tensor_value_info("proj", onnx.TensorProto.FLOAT, [1, 128, 1, 128])])
-del m.graph.value_info[:]
+m = onnx.load(src)
 inf = shape_inference.infer_shapes(m)
 dims = {v.name: [d.dim_value for d in v.type.tensor_type.shape.dim]
         for v in list(inf.graph.value_info) + list(inf.graph.output) + list(inf.graph.input)}
@@ -116,6 +102,18 @@ for n in g.node:
             out.append(slice4(rows, n.output[0], n.name + "_even", [0, 0, 0, 0], shape,
                               [1, 1, 2, 1]))
         continue
+    if n.op_type == "AveragePool" and list(a["kernel_shape"]) == [2, 1]:  # 2, the input's
+        assert list(a.get("strides", [1, 1])) == [2, 1] and not any(a.get("pads", [0] * 4)), a
+        _, c, h, w = dims[n.input[0]]
+        k = np.zeros((c, 1, 3, 3), np.float32)
+        k[:, 0, 1:, 1] = 0.5  # rows r and r+1
+        g.initializer.append(nh.from_array(k, n.name + "_k"))
+        rows = n.output[0] + "_rows"
+        out.append(helper.make_node("Conv", [n.input[0], n.name + "_k"], [rows], name=n.name,
+                                    group=c, kernel_shape=[3, 3], pads=[1, 1, 1, 1]))
+        out.append(slice4(rows, n.output[0], n.name + "_even", [0, 0, 0, 0], [1, c, h, w],
+                          [1, 1, 2, 1]))
+        continue
     if n.op_type == "AveragePool":  # 3
         assert list(a["kernel_shape"]) == [4, 1] and list(a["strides"]) == [4, 1], a
         assert dims[n.input[0]][2] == 4, dims[n.input[0]]
@@ -166,29 +164,41 @@ for n in g.node:
         continue
     out.append(n)
 
-# 5
-for n in out:
-    n.output[:] = ["feat_join" if x == "feat" else x for x in n.output]
-    n.input[:] = ["feat_join" if x == "feat" and n.op_type != "Conv" else x for x in n.input]
-proj = next(n for n in out if n.output[0] == "proj")
-out.remove(proj)
-c = dims["feat"][1]
+# 0, 5
+cat = next(n for n in out if n.output[0] == "feat")
+assert cat.op_type == "Concat" and attr(cat)["axis"] == 3, "the streams are joined along the width"
+proj = next(n for n in out if n.op_type == "Conv" and n.input[0] == "feat")
+out = [n for n in out if n is not cat and n is not proj]
+streams = list(cat.input)
+c, w = dims[streams[0]][1], dims[streams[0]][3]
+pc = dims[proj.output[0]][1]
 g.initializer.append(nh.from_array(np.eye(c, dtype=np.float32)[..., None, None], "feat_eye"))
-out.append(helper.make_node("Conv", ["feat_join", "feat_eye"], ["feat"], name="feat_out",
-                            kernel_shape=[1, 1]))
-out.append(proj)
+pa = attr(proj)
+del g.output[:]
+for k, s in enumerate(streams):
+    out.append(helper.make_node("Conv", [s, "feat_eye"], [f"feat{k}"], name=f"feat{k}",
+                                kernel_shape=[1, 1]))
+    out.append(helper.make_node("Conv", [s] + list(proj.input[1:]), [f"proj{k}"],
+                                name=f"proj{k}", **pa))
+    g.output.extend([helper.make_tensor_value_info(f"feat{k}", onnx.TensorProto.FLOAT, [1, c, 1, w]),
+                     helper.make_tensor_value_info(f"proj{k}", onnx.TensorProto.FLOAT, [1, pc, 1, w])])
 del g.node[:]
 g.node.extend(out)
+used = {x for n in out for x in n.input}
+keep = [i for i in g.initializer if i.name in used]
+del g.initializer[:]
+g.initializer.extend(keep)
+del g.value_info[:]
 onnx.checker.check_model(m)
 onnx.save(m, dst)
 
+# Check: the streams joined are the original's outputs.
 import onnxruntime as ort  # noqa: E402
 x = np.random.RandomState(0).uniform(-1, 1, (1, 3, 64, 128)).astype(np.float32)
 whole = ort.InferenceSession(src).run(None, {"image": x})
-half = ort.InferenceSession(dst)
-t, b = half.run(None, {"image": x[:, :, :32]}), half.run(None, {"image": x[:, :, 32:]})
-new = [np.concatenate([t[k], b[k]], axis=3) for k in range(2)]
-for k, (u, v) in enumerate(zip(whole, new)):
+new = ort.InferenceSession(dst).run(None, {"image": x})
+for j, name in enumerate(["feat", "proj"]):
+    u, v = whole[j], np.concatenate(new[j::2], axis=3)
     err = float(np.abs(u - v).max() / np.abs(u).max())
-    print(["feat", "proj"][k], u.shape, v.shape, "max error, relative:", err)
-    assert err < 1e-5
+    print(name, len(streams), "streams", u.shape, v.shape, "max error, relative:", err)
+    assert u.shape == v.shape and err < 1e-5

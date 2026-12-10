@@ -22,59 +22,87 @@ object detection on OpenIPC firmware here.
 
 | file | input | what |
 |---|---|---|
-| `lpr_spotter.xmm` | 416x256 NV21 | finds plates as oriented boxes (stride 8 and 16) |
-| `lpr_stn.xmm`, `lpr_stn_head.bin` | 130x70, three planes | the 20 control points that straighten a plate |
-| `lpr_rec.xmm` | 128x32, three planes | half of the recognizer: features and their attention projection |
-| `lpr_dec.bin` | | the attention decoder, float32, run on the CPU |
+| `lpr-world-v2.json` | | the model's manifest: its name, its files, the alphabet, each country's plate formats and the countries' codes |
+| `lpr-spotter-v13b.xmm` | 416x256 NV21 | finds plates as oriented boxes (stride 8 and 16) |
+| `lpr-world-v2-stn.xmm`, `lpr-world-v2-stn_head.bin` | 130x70, three planes | the 20 control points that straighten a plate |
+| `lpr-world-v2-rec.xmm` | 128x64, three planes | the recognizer: features and their attention projection, a pair a stream |
+| `lpr-world-v2-dec.bin` | | the attention decoder, float32, run on the CPU |
+| `lpr-world-v2-region.bin` | | the country head: which country a plate is from, float32, on the CPU |
+
+A plate model is a set of files named after it, and its manifest is the
+set's entry point: majestic reads `lpr-world-v2.json` and loads the files its
+`"files"` name, as in OpenIPC/sgsnpu-models (`scripts/lpr_set.py`). The STN's
+head is named after its STN, `<stn>_head.bin`. v8 and earlier shipped one
+Russian model under fixed names (`lpr_spotter.xmm`, `lpr_stn.xmm`,
+`lpr_stn_head.bin`, `lpr_rec.xmm`, `lpr_dec.bin`), which majestic still reads
+where there is no manifest.
 
 For majestic's licence-plate reading (its `lpr` settings), the same networks
 OpenIPC/sgsnpu-models and OpenIPC/svpnpu-models compile for their NPUs
-(`lpr-onnx-v1.tar.gz` in `sources.txt`), calibrated and checked the same way
-on synthetic plates (`scripts/lpr_cal.py`, `scripts/lpr.py`, svpnpu-models').
+(`lpr-world-v2-onnx.tar.gz` in `sources.txt`), calibrated and checked the same
+way on synthetic plates (`scripts/lpr_cal.py`, `scripts/lpr.py`,
+svpnpu-models'). One model reads the plates of several countries -- Russia
+and the Soviet-era ones, the Netherlands, Germany, Belgium, France, Poland,
+Spain, Italy and China -- in one alphabet of 90 glyphs, and the country head
+says which country a plate is from. The synthetic plates are Russian-looking
+only.
 This NPU and XMTVMC need some of them rewritten; each rewrite computes what
 the original does, checked in FP32 by the script that makes it:
 
 - **The STN is split** (`scripts/stn_xm.py`). Its convolutions are
-  `lpr_stn.xmm`; the average over their maps and the two fully connected
-  layers after it are `lpr_stn_head.bin`, which majestic runs in float.
+  `lpr-world-v2-stn.xmm`; the average over their maps and the two fully
+  connected layers after it are `lpr-world-v2-stn_head.bin`, which majestic
+  runs in float. On v8's Russian model:
   Quantized, those two layers put the plate's grid 0.55 px off at the median
   and 1.6 px at the 90th percentile, and the recognizer read the same text as
   FP32 on 89 of the 103 synthetic plates FP32 reads right; in float, 0.09 and
   0.17 px, and 98 of 103 (95 in a release, whose calibration takes fewer
   plates to fit a GitHub runner's memory; `scripts/compile_lpr.sh`).
-- **The recognizer is half of itself** (`scripts/rec_xm.py`). The original
-  cuts its 64 rows into a top and a bottom half, runs the same weights over
-  each and joins the two side by side. The NPU's code generator lowers a join
-  along the width as one along the channels, so `lpr_rec.xmm` is one half:
-  majestic runs it on each and joins the outputs.
+- **The recognizer has no join** (`scripts/rec_xm.py`). It reads the plate
+  as three streams of 128 columns -- the whole 64-row crop averaged two rows
+  into one through layers of its own, then the top and the bottom 32-row half
+  through shared layers -- and joins them side by side before a 1x1
+  convolution. The NPU's code generator lowers a join along the width as one
+  along the channels, so `lpr-world-v2-rec.xmm` takes the whole crop and
+  gives each stream as two outputs, in the original's order: `feat0`,
+  `proj0`, `feat1`, `proj1`, `feat2`, `proj2` (256 and 128 channels by 128
+  columns, each with its own scale), and majestic joins them; a 1x1
+  convolution works column by column, so that is the same arithmetic. v8's
+  `lpr_rec.xmm` was one 32-row half of the Russian model, run twice; a
+  recognizer with a 32-row input is still read that way.
 - **No uneven strides.** The chip computes a convolution at stride (2, 1) as
   stride 1 -- its row 2k is the right row k -- although XMTVMC's C-model and
   x86 build compute it right, so the two agree with each other and not with
   the chip (measured on a GK7205V510, a model run on fixed inputs). Each
   runs at stride 1 and a strided slice keeps its even rows, which the chip
   computes exactly; `patches/strided_slice.patch` lets the quantizer take the
-  slice.
+  slice. The input's two-row average is the same: a depthwise 3x3
+  convolution halving each row and the one below it, and its even rows.
 - **Kernels are square and at most 7 wide**, and a 1xN kernel is widened to
   NxN: each 1x13 convolution is 1x1 convolutions over thirteen copies of its
   input moved -6..6 columns. The 4x1 average over the last rows is two
   depthwise convolutions and a slice: the NPU pools 2x2 and 3x3 only.
 
-With these, every plate network gives the same bytes on a GK7205V510 as on
-the C-model. The NPU time there is 24 ms a plate: the spotter 5.8 ms, the
-STN 0.13 ms and the recognizer 8.4 ms a half.
+With these, every network of v8's Russian model gave the same bytes on a
+GK7205V510 as on the C-model, and 24 ms of NPU a plate: the spotter 5.8 ms,
+the STN 0.13 ms and the recognizer 8.4 ms a half. lpr-world-v2 has not been
+run on the chip yet. Its recognizer is three streams of the half's shape, so
+about 25 ms a plate on its own; `lpr-world-v2-rec.xmm` is 5.6 MB against the
+half's 1.9 MB, because XMTVMC stores the weights of the layers the two halves
+share once for each half.
 
 `lpr_eval.md` in a release is int8 against FP32 on synthetic plates, as in
 the other two repositories, with one difference in the gate: the spotter has
 to find 92% of FP32's plates, not 95%, and 85% of those FP32 finds at the
-0.40 majestic reads plates from. Over different calibration sets it
-keeps 182 to 184 of the 194 FP32 finds; the plates it loses are ones FP32
-itself scores between 0.11 and 0.37, under the 0.40 majestic reads from, and
-the report gives both at 0.40 too.
+0.40 majestic reads plates from. v8's spotter kept 182 to 184 of the 194 FP32
+finds over different calibration sets, losing plates FP32 itself scores
+between 0.11 and 0.37, under the 0.40 majestic reads from; lpr-spotter-v13b
+keeps 202 of 218.
 
 ## What each model is: the `"model"` block
 
-Every model's `.json` (`lpr_spotter.json` and `lpr_recognizer.json` for the
-plate models) has a `"model"` block, as in OpenIPC/sgsnpu-models and
+Every model's `.json` (`lpr-spotter-v13b.json`, and for the plate
+recognizer its manifest, `lpr-world-v2.json`) has a `"model"` block, as in OpenIPC/sgsnpu-models and
 svpnpu-models, so a program can handle the model's results knowing only that
 block: its name and revision, what its output is (`boxes`, `quads`, `text`),
 its labels or charset, its input, the score range a result is doubtful in
@@ -87,8 +115,8 @@ hashes at release time.
 
 Models are published only by the `release` workflow (Actions -> release -> Run
 workflow, with a new tag), never uploaded by hand, so every asset traces to the
-commit and run that built it. A release carries the `.xmm` files, `lpr_stn_head.bin`
-and `lpr_dec.bin`, `SHA256SUMS`, `lpr_eval.md` (Licence plates, above) and
+commit and run that built it. A release carries the `.xmm` files, the plate
+model's `lpr-*.bin` and `lpr-*.json`, `SHA256SUMS`, `lpr_eval.md` (Licence plates, above) and
 `eval.md`: every model's int8 output on held-out images -- from the NPU's
 C-model, which is bit-exact with the hardware -- next to the FP32 model's on the
 same pixels. The workflow fails, and publishes nothing, if an int8 detection
