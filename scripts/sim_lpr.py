@@ -7,8 +7,9 @@
 #             raw/lpr/spot/<id>.npz, and the STN, its head in float as
 #             majestic runs it (stn_xm.py), on raw/eval/stn -> raw/lpr/stn
 #   rec       the recognizer on the crops the int8 STN asked for
-#             (<out>/lpr/eval/rec_q, from lpr_eval.py rects): each crop's
-#             two halves through the half network, joined along the width
+#             (<out>/lpr/eval/rec_q, from lpr_eval.py rects): once a crop,
+#             its streams (feat<k>, proj<k>) joined along the width as the
+#             camera joins them (rec_xm.py)
 # Runs in the XMTVMC environment.
 import glob
 import os
@@ -64,7 +65,7 @@ if stage == "spot-stn":
     spot, stn, rec = Net("lpr_spotter"), Net("lpr_stn"), Net("lpr_rec")
     spot.check(lambda d: {"Y": plane(d, 0, (256, 416)), "UV": plane(d, 1, (128, 416))})
     stn.check(lambda d: {"data": plane(d, 0, (1, 3, 70, 130))})
-    rec.check(lambda d: {"data": plane(d, 0, (1, 3, 32, 128))})
+    rec.check(lambda d: {"data": plane(d, 0, (1, 3, 64, 128))})
     b = open(f"{out}/lpr_stn_head.bin", "rb").read()
     assert b[:4] == b"LPRS"
     _, n_in, hidden, n_out = struct.unpack("<4I", b[4:20])
@@ -92,8 +93,8 @@ elif stage == "rec":
     rec = Net("lpr_rec")
     for f in sorted(glob.glob(f"{out}/lpr/eval/rec_q/*.npy")):
         a = np.load(f).astype(np.uint8)
-        t, b = rec(data=planar(a[:32], 32, 128)), rec(data=planar(a[32:], 32, 128))
-        feat, proj = (np.concatenate([t[k], b[k]], axis=3) for k in range(2))
+        h = rec(data=planar(a, 64, 128))
+        feat, proj = np.concatenate(h[0::2], axis=3), np.concatenate(h[1::2], axis=3)
         np.savez(f"{raw}/rec/{os.path.basename(f)[:-4]}.npz", feat=feat[0, :, 0, :].T,
                  proj=proj[0, :, 0, :].T)
 else:

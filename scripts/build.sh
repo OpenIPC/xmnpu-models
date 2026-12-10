@@ -18,6 +18,9 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 wheels=$(readlink -f "$1") out=$(readlink -f "${2:-$src/out}")
 cache=$src/.cache
 (cd "$wheels" && sha256sum -c --quiet "$src/wheels/SHA256SUMS")
+# what a build publishes, fresh: a reused directory must not hand on another
+# set's networks or manifests to this one's SHA256SUMS
+rm -f "${out:?}"/*.xmm "$out"/*.bin "$out"/*.json "$out"/SHA256SUMS
 mkdir -p "$cache" "$out/onnx" "$out/images/cal" "$out/images/eval"
 
 bash "$src/scripts/fetch.sh" "$src/sources.txt" "$cache"
@@ -40,4 +43,4 @@ docker run --rm --security-opt seccomp=unconfined -v "$src:/src:ro" -v "$wheels:
 python3 "$src/scripts/eval.py" "$out"
 # The licence-plate networks, on the same NPU (scripts/lpr.sh).
 bash "$src/scripts/lpr.sh" "$wheels" "$out" "$cache"
-cd "$out" && sha256sum ./*.xmm lpr_stn_head.bin lpr_dec.bin | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS
+cd "$out" && sha256sum ./*.xmm ./lpr-*.bin ./lpr-*.json | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS

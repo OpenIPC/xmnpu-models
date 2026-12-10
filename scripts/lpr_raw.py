@@ -4,8 +4,7 @@
 #   spot/<id>.nv21    the spotter's 416x256 window as NV21, BT.709 full range
 #                     (the GK7205V5x0's VPSS: luma 0 to 255, measured)
 #   stn/<id>.rgb      the 130x70 crop, its three bytes a pixel as they are
-#   rech/<id>t.rgb    the 128x64 rectified crop's top and bottom 32 rows:
-#   rech/<id>b.rgb    the recognizer here is one half (rec_xm.py)
+#   rec/<id>.rgb      the 128x64 rectified crop, whole (rec_xm.py)
 # Runs in the XMTVMC environment.
 import glob
 import os
@@ -27,15 +26,13 @@ def nv21(rgb):
     return to8(y).tobytes() + to8(vu).tobytes()
 
 
-for d in ("spot", "stn", "rech"):
+for d in ("spot", "stn", "rec"):
     os.makedirs(f"{dst}/{d}", exist_ok=True)
 for f in sorted(glob.glob(f"{src}/spot/*.npy")):
     open(f"{dst}/spot/{os.path.basename(f)[:-4]}.nv21", "wb").write(nv21(np.load(f)))
 for f in sorted(glob.glob(f"{src}/stn/*.npy")):
     np.load(f).astype(np.uint8).tofile(f"{dst}/stn/{os.path.basename(f)[:-4]}.rgb")
 for f in sorted(glob.glob(f"{src}/rec/*.npy")):
-    a, i = np.load(f).astype(np.uint8), os.path.basename(f)[:-4]
-    a[:32].tofile(f"{dst}/rech/{i}t.rgb")
-    a[32:].tofile(f"{dst}/rech/{i}b.rgb")
+    np.load(f).astype(np.uint8).tofile(f"{dst}/rec/{os.path.basename(f)[:-4]}.rgb")
 print(f"{src}: {len(os.listdir(f'{dst}/spot'))} windows, {len(os.listdir(f'{dst}/stn'))} crops, "
-      f"{len(os.listdir(f'{dst}/rech'))} recognizer halves in {dst}")
+      f"{len(os.listdir(f'{dst}/rec'))} rectified crops in {dst}")

@@ -15,14 +15,16 @@
 # the recognizer's features keep a mean cosine similarity of at least COS.
 #
 # PASS is 0.92 here, where svpnpu-models and sgsnpu-models hold 0.95: this
-# NPU's int8 spotter keeps 182 to 184 of the 194 FP32 finds over different
-# calibration sets (measured before the first release with plates), and the
-# plates it loses are ones FP32 itself scores 0.11 to 0.37, under the 0.40 the
-# camera reads from. 0.92 is 179: three plates of room for the calibration
-# drifting, which the release cannot pin. At the camera's 0.40 it keeps
-# 121 to 123 of 135; CAMERA_PASS there is a floor for gross breakage. And
-# FP32 has to read READ_FP of the plates right, or the recognizer's
-# agreement is measured on too few to mean anything (it reads 103 of 300).
+# NPU's int8 spotter (v8's) kept 182 to 184 of the 194 FP32 finds over
+# different calibration sets (measured before the first release with plates),
+# and the plates it lost were ones FP32 itself scores 0.11 to 0.37, under the
+# 0.40 the camera reads from; 0.92 was 179, three plates of room for the
+# calibration drifting, which the release cannot pin. lpr-spotter-v13b keeps
+# 202 of 218 (0.92 is 201), and at the camera's 0.40 148 of 161 (v8's: 121 to
+# 123 of 135); CAMERA_PASS there is a floor for gross breakage. And FP32 has
+# to read READ_FP of the plates right, or the recognizer's agreement is
+# measured on too few to mean anything (lpr-world-v2 reads 199 of 300, v8's
+# 103).
 import glob
 import os
 import sys

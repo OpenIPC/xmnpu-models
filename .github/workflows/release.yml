@@ -44,8 +44,8 @@ jobs:
             out/*.x86.so
             out/*.x86.so.params
             out/eval.md
-            out/lpr_stn_head.bin
-            out/lpr_dec.bin
+            out/lpr-*.bin
+            out/lpr-*.json
             out/lpr_eval.md
           retention-days: 3
 
@@ -147,7 +147,7 @@ jobs:
           # Each model's "model" block (manifests.json), into its .json -- the
           # detectors' beside their presets, the plate models' on their own.
           python3 scripts/manifest.py out
-          cd out && sha256sum ./*.xmm ./*.json lpr_stn_head.bin lpr_dec.bin |
+          cd out && sha256sum ./*.xmm ./*.json ./lpr-*.bin |
             sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS
 
       - name: Publish
@@ -172,5 +172,5 @@ jobs:
             cat out/points.md
           } > notes.md
           gh release create "$TAG" --target "${{ github.sha }}" --title "$TAG" \
-            --notes-file notes.md out/*.xmm out/*.json out/lpr_stn_head.bin out/lpr_dec.bin \
+            --notes-file notes.md out/*.xmm out/*.json out/lpr-*.bin \
             out/SHA256SUMS out/eval.md out/points.md out/lpr_eval.md
