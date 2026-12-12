@@ -25,7 +25,7 @@ object detection on OpenIPC firmware here.
 | `lpr-world-v2.json` | | the model's manifest: its name, its files, the alphabet, each country's plate formats and the countries' codes |
 | `lpr-spotter-v13b.xmm` | 416x256 NV21 | finds plates as oriented boxes (stride 8 and 16) |
 | `lpr-world-v2-stn.xmm`, `lpr-world-v2-stn_head.bin` | 130x70, three planes | the 20 control points that straighten a plate |
-| `lpr-world-v2-rec.xmm` | 128x64, three planes | the recognizer: features and their attention projection, a pair a stream |
+| `lpr-world-v2-rec.xmm` | 128x64, three planes | the recognizer: features and their attention projection, the streams in channel blocks |
 | `lpr-world-v2-dec.bin` | | the attention decoder, float32, run on the CPU |
 | `lpr-world-v2-region.bin` | | the country head: which country a plate is from, float32, on the CPU |
 
@@ -58,17 +58,26 @@ the original does, checked in FP32 by the script that makes it:
   FP32 on 89 of the 103 synthetic plates FP32 reads right; in float, 0.09 and
   0.17 px, and 98 of 103 (95 in a release, whose calibration takes fewer
   plates to fit a GitHub runner's memory; `scripts/compile_lpr.sh`).
-- **The recognizer has no join** (`scripts/rec_xm.py`). It reads the plate
-  as three streams of 128 columns -- the whole 64-row crop averaged two rows
-  into one through layers of its own, then the top and the bottom 32-row half
-  through shared layers -- and joins them side by side before a 1x1
-  convolution. The NPU's code generator lowers a join along the width as one
-  along the channels, so `lpr-world-v2-rec.xmm` takes the whole crop and
-  gives each stream as two outputs, in the original's order: `feat0`,
-  `proj0`, `feat1`, `proj1`, `feat2`, `proj2` (256 and 128 channels by 128
-  columns, each with its own scale), and majestic joins them; a 1x1
-  convolution works column by column, so that is the same arithmetic. v8's
-  `lpr_rec.xmm` was one 32-row half of the Russian model, run twice; a
+- **The recognizer joins along the channels** (`scripts/rec_xm.py`). It
+  reads the plate as three streams of 128 columns -- the whole 64-row crop
+  averaged two rows into one through layers of its own, then the top and the
+  bottom 32-row half through shared layers -- and joins them side by side
+  before a 1x1 convolution. The NPU's code generator lowers a join along the
+  width as one along the channels, so `lpr-world-v2-rec.xmm` takes the whole
+  crop and joins the streams along the channels instead: two outputs, `feat`
+  [1, 3x256, 1, 128] and `proj` [1, 3x128, 1, 128], each with one scale and
+  zero point. Channel block k (256 channels in `feat`, 128 in `proj`) is
+  stream k, in the original's order (whole plate, top row, bottom row), and
+  its column t is that stream's step t, so majestic lays block k at steps
+  k*128.. and has the original's 384 steps; a 1x1 convolution works column
+  by column, so that is the same arithmetic. Each output is a join through
+  a depthwise identity 1x1 convolution, as XMTVMC takes an output's scale
+  from the operation that makes it and has none for a join: `feat` the
+  streams', `proj` that of the original's convolution on each stream. Never two
+  outputs of one shape: on a GK7205V510 the vendor runtime binds output
+  buffers to the wrong outputs' scales when several share a shape (v9's six
+  [C, 1, 128] outputs came back permuted, though the compile is bit-exact).
+  v8's `lpr_rec.xmm` was one 32-row half of the Russian model, run twice; a
   recognizer with a 32-row input is still read that way.
 - **No uneven strides.** The chip computes a convolution at stride (2, 1) as
   stride 1 -- its row 2k is the right row k -- although XMTVMC's C-model and
@@ -85,11 +94,14 @@ the original does, checked in FP32 by the script that makes it:
 
 With these, every network of v8's Russian model gave the same bytes on a
 GK7205V510 as on the C-model, and 24 ms of NPU a plate: the spotter 5.8 ms,
-the STN 0.13 ms and the recognizer 8.4 ms a half. lpr-world-v2 has not been
-run on the chip yet. Its recognizer is three streams of the half's shape, so
-about 25 ms a plate on its own; `lpr-world-v2-rec.xmm` is 5.6 MB against the
-half's 1.9 MB, because XMTVMC stores the weights of the layers the two halves
-share once for each half.
+the STN 0.13 ms and the recognizer 8.4 ms a half. lpr-world-v2, with the
+recognizer as two outputs, was run on a GK7205V510 with majestic's master of
+2026-12-11 (OpenIPC/majestic#1470) on stored camera looks: it read the same
+plates as on the XM530V200 and the NT98566, with 27-31 ms of NPU a look
+(spotter, STN and recognizer together, measured by majestic). Its recognizer
+is three streams of the half's shape; `lpr-world-v2-rec.xmm` is 5.5 MB
+against the half's 1.9 MB, because XMTVMC stores the weights of the layers
+the streams share once for each stream.
 
 `lpr_eval.md` in a release is int8 against FP32 on synthetic plates, as in
 the other two repositories, with one difference in the gate: the spotter has

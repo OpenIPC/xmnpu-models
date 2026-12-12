@@ -2,16 +2,21 @@
 # into what the XMedia NPU computes, with the same arithmetic, checked against
 # the original in FP32 at the end. Runs in the XMTVMC environment.
 #
-# 0. Whole, each stream its own outputs. lpr_rec reads its 64-row input as
-#    streams of 128 columns -- the top and the bottom 32-row half through the
-#    same layers, and for a model that reads the whole plate too
-#    (lpr-world-v2), the input averaged two rows into one through layers of
-#    its own -- and joins them side by side (feat), then a 1x1 convolution
-#    (proj). The NPU's code generator takes a join along the width for one
-#    along the channels, so there is no join: stream k is two outputs, feat<k>
-#    and proj<k>, in the order the original joins them, and the caller joins
-#    them -- the same arithmetic, as a 1x1 convolution works column by
-#    column. One run a plate.
+# 0. Whole, two outputs. lpr_rec reads its 64-row input as streams of 128
+#    columns -- the top and the bottom 32-row half through the same layers,
+#    and for a model that reads the whole plate too (lpr-world-v2), the input
+#    averaged two rows into one through layers of its own -- and joins them
+#    side by side (feat), then a 1x1 convolution (proj). The NPU's code
+#    generator takes a join along the width for one along the channels, so
+#    the streams are joined along the channels instead: feat is
+#    [1, streams*C, 1, 128] and proj [1, streams*P, 1, 128], channel block k
+#    stream k in the order the original joins them, column t of block k its
+#    step t, and the caller lays block k at steps k*128.. -- the same
+#    arithmetic, as a 1x1 convolution works column by column. Two outputs of
+#    different shapes, not one a stream: the GK7205V510's runtime binds
+#    output buffers to the wrong outputs' metadata when several share a
+#    shape (measured: v9's six [C,1,128] outputs came back permuted, their
+#    scales in ONNX order). One run a plate.
 # 1. Slices over all four axes: the NPU's strided slice wants every axis
 #    named (XMTVMC's quantizer takes the op with patches/strided_slice.patch).
 # 2. A convolution at stride (2, 1): the NPU computes an uneven stride as 1,
@@ -33,8 +38,11 @@
 #    one; the NPU joins at most eleven tensors at once, so in two groups,
 #    added.
 # 5. XMTVMC reads an output's scale off the operation that makes it and has
-#    none for a join, so each feat<k> is made by an identity 1x1 convolution;
-#    proj<k> is the original proj convolution on stream k.
+#    none for a join, so each output is its join through a depthwise identity
+#    1x1 convolution (weight 1 a channel): feat the streams', proj that of
+#    the original proj convolution on each stream. A grouped convolution
+#    (groups = streams) over the joined feat would be one op fewer, but the
+#    NPU's strategy takes groups of 1 or depthwise only (xm_conv2d_strategy).
 import sys
 
 import numpy as np
@@ -170,18 +178,28 @@ assert cat.op_type == "Concat" and attr(cat)["axis"] == 3, "the streams are join
 proj = next(n for n in out if n.op_type == "Conv" and n.input[0] == "feat")
 out = [n for n in out if n is not cat and n is not proj]
 streams = list(cat.input)
+ns = len(streams)
 c, w = dims[streams[0]][1], dims[streams[0]][3]
 pc = dims[proj.output[0]][1]
-g.initializer.append(nh.from_array(np.eye(c, dtype=np.float32)[..., None, None], "feat_eye"))
 pa = attr(proj)
-del g.output[:]
-for k, s in enumerate(streams):
-    out.append(helper.make_node("Conv", [s, "feat_eye"], [f"feat{k}"], name=f"feat{k}",
-                                kernel_shape=[1, 1]))
-    out.append(helper.make_node("Conv", [s] + list(proj.input[1:]), [f"proj{k}"],
+
+
+def joined(parts, name, ch):
+    """parts along the channels, through a depthwise identity 1x1 convolution (5)"""
+    out.append(helper.make_node("Concat", parts, [name + "_cat"], name=name + "_cat", axis=1))
+    g.initializer.append(nh.from_array(np.ones((ch, 1, 1, 1), np.float32), name + "_one"))
+    out.append(helper.make_node("Conv", [name + "_cat", name + "_one"], [name], name=name,
+                                group=ch, kernel_shape=[1, 1]))
+
+
+for k, s_ in enumerate(streams):  # the original proj convolution on each stream
+    out.append(helper.make_node("Conv", [s_] + list(proj.input[1:]), [f"proj{k}"],
                                 name=f"proj{k}", **pa))
-    g.output.extend([helper.make_tensor_value_info(f"feat{k}", onnx.TensorProto.FLOAT, [1, c, 1, w]),
-                     helper.make_tensor_value_info(f"proj{k}", onnx.TensorProto.FLOAT, [1, pc, 1, w])])
+joined(streams, "feat", ns * c)
+joined([f"proj{k}" for k in range(ns)], "proj", ns * pc)
+del g.output[:]
+g.output.extend([helper.make_tensor_value_info("feat", onnx.TensorProto.FLOAT, [1, ns * c, 1, w]),
+                 helper.make_tensor_value_info("proj", onnx.TensorProto.FLOAT, [1, ns * pc, 1, w])])
 del g.node[:]
 g.node.extend(out)
 used = {x for n in out for x in n.input}
@@ -192,13 +210,22 @@ del g.value_info[:]
 onnx.checker.check_model(m)
 onnx.save(m, dst)
 
-# Check: the streams joined are the original's outputs.
+
+def unstack(a, k):
+    """[1, k*C, 1, W] -> [1, C, 1, k*W]: channel block j laid at columns j*W.., the camera's join."""
+    _, kc, _, w_ = a.shape
+    return a.reshape(1, k, kc // k, 1, w_).transpose(0, 2, 3, 1, 4).reshape(1, kc // k, 1, k * w_)
+
+
+# Check: the channel blocks laid side by side are the original's outputs.
 import onnxruntime as ort  # noqa: E402
 x = np.random.RandomState(0).uniform(-1, 1, (1, 3, 64, 128)).astype(np.float32)
 whole = ort.InferenceSession(src).run(None, {"image": x})
-new = ort.InferenceSession(dst).run(None, {"image": x})
+sess = ort.InferenceSession(dst)
+assert [o.name for o in sess.get_outputs()] == ["feat", "proj"]
+new = sess.run(None, {"image": x})
 for j, name in enumerate(["feat", "proj"]):
-    u, v = whole[j], np.concatenate(new[j::2], axis=3)
+    u, v = whole[j], unstack(new[j], ns)
     err = float(np.abs(u - v).max() / np.abs(u).max())
-    print(name, len(streams), "streams", u.shape, v.shape, "max error, relative:", err)
+    print(name, ns, "streams", new[j].shape, "->", v.shape, "max error, relative:", err)
     assert u.shape == v.shape and err < 1e-5

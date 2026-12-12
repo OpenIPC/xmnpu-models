@@ -8,8 +8,9 @@
 #             majestic runs it (stn_xm.py), on raw/eval/stn -> raw/lpr/stn
 #   rec       the recognizer on the crops the int8 STN asked for
 #             (<out>/lpr/eval/rec_q, from lpr_eval.py rects): once a crop,
-#             its streams (feat<k>, proj<k>) joined along the width as the
-#             camera joins them (rec_xm.py)
+#             feat and proj split into their channel blocks, a block a
+#             stream, laid one after another along the steps as the camera
+#             lays them (rec_xm.py)
 # Runs in the XMTVMC environment.
 import glob
 import os
@@ -53,6 +54,12 @@ class Net:
         print(f"sim_lpr: {self.name} x86 equals the C-model on {len(dirs)} inputs")
 
 
+def steps(a, streams=3):
+    """[1, streams*C, 1, W] -> [streams*W, C]: channel block k is steps k*W.."""
+    _, kc, _, w = a.shape
+    return np.asarray(a)[0, :, 0, :].reshape(streams, kc // streams, w).transpose(0, 2, 1).reshape(-1, kc // streams)
+
+
 def plane(d, k, shape):
     return np.fromfile(glob.glob(f"{d}/input_data{k}_*.bin")[0], np.uint8).reshape(shape)
 
@@ -93,10 +100,8 @@ elif stage == "rec":
     rec = Net("lpr_rec")
     for f in sorted(glob.glob(f"{out}/lpr/eval/rec_q/*.npy")):
         a = np.load(f).astype(np.uint8)
-        h = rec(data=planar(a, 64, 128))
-        feat, proj = np.concatenate(h[0::2], axis=3), np.concatenate(h[1::2], axis=3)
-        np.savez(f"{raw}/rec/{os.path.basename(f)[:-4]}.npz", feat=feat[0, :, 0, :].T,
-                 proj=proj[0, :, 0, :].T)
+        feat, proj = rec(data=planar(a, 64, 128))
+        np.savez(f"{raw}/rec/{os.path.basename(f)[:-4]}.npz", feat=steps(feat), proj=steps(proj))
 else:
     sys.exit(f"sim_lpr: no stage {stage}")
 print(f"sim_lpr: {stage} done")

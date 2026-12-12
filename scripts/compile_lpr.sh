@@ -11,7 +11,7 @@
 #   lpr_spotter  as it is, its NV21 input converted inside it (full range)
 #   lpr_stn      its convolutions only; the head is lpr_stn_head.bin, for
 #                majestic to run in float (stn_xm.py)
-#   lpr_rec      whole, each stream its own outputs and no join, uneven
+#   lpr_rec      whole, the streams joined along the channels, uneven
 #                strides as strided slices, the 1x13 convolutions as 1x1
 #                ones over moved copies (rec_xm.py)
 set -euo pipefail
@@ -31,8 +31,8 @@ py "$src/scripts/lpr_raw.py" "$out/lpr/eval" "$out/lpr/raw/eval"
 # 200 of the 300 windows peaked at 12.3 GB (300: 18.8) and found 182 of
 # FP32's 194 (300: 184); lpr-spotter-v13b on the same 200 at 14.0 GB, 202 of
 # 218. The recognizer takes the whole crop, three streams of a half's size,
-# so the first 80 plates: 11.8 GB, and it reads 189 of the 199 FP32 reads
-# right the same (v8's half on 120 plates' halves, 11 GB: 95 of 103). The
+# so the first 80 plates: 11.8 GB, and it reads 188 of the 199 FP32 reads
+# right the same (189 with v9's six outputs) (v8's half on 120 plates' halves, 11 GB: 95 of 103). The
 # detectors already need 11 GB there.
 mkdir -p "$out/lpr/raw/cal/spot200" "$out/lpr/raw/cal/rec80"
 ls "$out/lpr/raw/cal/spot"/*.nv21 | sort | head -200 | xargs cp -t "$out/lpr/raw/cal/spot200"
