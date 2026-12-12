@@ -94,11 +94,14 @@ the original does, checked in FP32 by the script that makes it:
 
 With these, every network of v8's Russian model gave the same bytes on a
 GK7205V510 as on the C-model, and 24 ms of NPU a plate: the spotter 5.8 ms,
-the STN 0.13 ms and the recognizer 8.4 ms a half. lpr-world-v2 has not been
-run on the chip yet. Its recognizer is three streams of the half's shape, so
-about 25 ms a plate on its own; `lpr-world-v2-rec.xmm` is 5.5 MB against the
-half's 1.9 MB, because XMTVMC stores the weights of the layers the two halves
-share once for each half.
+the STN 0.13 ms and the recognizer 8.4 ms a half. lpr-world-v2, with the
+recognizer as two outputs, was run on a GK7205V510 with majestic's master of
+2026-12-11 (OpenIPC/majestic#1470) on stored camera looks: it read the same
+plates as on the XM530V200 and the NT98566, with 27-31 ms of NPU a look
+(spotter, STN and recognizer together, measured by majestic). Its recognizer
+is three streams of the half's shape; `lpr-world-v2-rec.xmm` is 5.5 MB
+against the half's 1.9 MB, because XMTVMC stores the weights of the layers
+the streams share once for each stream.
 
 `lpr_eval.md` in a release is int8 against FP32 on synthetic plates, as in
 the other two repositories, with one difference in the gate: the spotter has
